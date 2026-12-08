@@ -44,6 +44,10 @@ export const aebridge = Vue.observable({
   // on a same-playhead re-Analyze, so a later selection change can never shift
   // the anchor out from under plates already grabbed under the old one.
   stackAnchorTrack: null,
+  // Clip spans per enabled video track from the Analyze scan
+  // ({ [track]: [[inFrame, outFrame), ...] }), so the isolation guard only
+  // asks to disable tracks whose clips overlap the shot. See trackIsolation.mjs.
+  stackSpans: {},
   // Horizontal batch: the sequence's marked range split into one shot per V1
   // clip, each with its own plate stack. Read-only plan for now.
   range: null,

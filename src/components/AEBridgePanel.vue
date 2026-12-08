@@ -929,10 +929,14 @@ export default {
         this.autoGrabStatus = 'Solo V' + this.anchorTrack + ' first — it names the stack.'
         return
       }
-      // Same rule the grab's isolation guard enforces. Without this, a
-      // non-stack track with clips elsewhere made every poll fire a grab that
-      // the guard was certain to reject.
-      const conflicts = isolationConflicts(tracks, solo)
+      // Same rule the grab's isolation guard enforces (enabled tracks whose
+      // clips overlap this plate's span + handles). Without this, every poll
+      // could fire a grab that the guard was certain to reject.
+      const plate = this.s.stack.find((p) => p.track === solo)
+      const conflicts = isolationConflicts(tracks, solo, {
+        spans: this.s.stackSpans,
+        window: plate ? tl.isolationWindow(this.s.shot, plate.recIn, plate.recOut, this.s.handles) : null,
+      })
       if (conflicts.length) {
         this.autoGrabStatus = conflictMessage(solo, conflicts)
         return
@@ -986,7 +990,18 @@ export default {
         this.autoGrabRangeStatus = 'Solo V' + next + ' next, not V' + solo + ' — grabbed in order so the anchor track (V' + this.s.range.anchorTrack + ') names each shot first.'
         return
       }
-      const conflicts = isolationConflicts(tracks, solo)
+      // The guard runs per shot, so a track conflicts if it overlaps ANY shot
+      // still waiting on this track.
+      const conflictSet = new Set()
+      for (const sh of this.s.range.shots) {
+        const plate = sh.stack.find((p) => p.track === solo)
+        if (!plate || (sh.grabbed || []).some((g) => g.track === solo)) continue
+        for (const n of isolationConflicts(tracks, solo, {
+          spans: this.s.range.spans,
+          window: tl.isolationWindow(this.s.shot, plate.recIn, plate.recOut, this.s.handles),
+        })) conflictSet.add(n)
+      }
+      const conflicts = [...conflictSet].sort((a, b) => a - b)
       if (conflicts.length) {
         this.autoGrabRangeStatus = conflictMessage(solo, conflicts)
         return
@@ -1019,6 +1034,7 @@ export default {
       this.s.stackTC = ''
       this.s.stackFrame = null
       this.s.stackAnchorTrack = null
+      this.s.stackSpans = {}
       this.s.message = ''
     },
     // Drop one grabbed plate so it can be grabbed again. The Avid subclip is
@@ -1053,6 +1069,7 @@ export default {
           this.s.stackShot = null
           this.s.stack = r.stack
           this.s.stackAnchorTrack = r.anchorTrack
+          this.s.stackSpans = r.spans || {}
         } else {
           // Same shot, re-scanned: UNION with the existing plan. Mid-stack the
           // user has tracks disabled, and it is not established that ExportEDL
@@ -1069,6 +1086,9 @@ export default {
           for (const p of this.s.stack) byTrack[p.track] = p
           for (const p of r.stack) byTrack[p.track] = p
           this.s.stack = Object.values(byTrack).sort((a, b) => a.track - b.track)
+          // Same merge for clip spans: a track disabled now keeps the spans it
+          // had when it was last scanned enabled.
+          this.s.stackSpans = { ...(this.s.stackSpans || {}), ...(r.spans || {}) }
           if (!this.s.stackAnchorTrack) this.s.stackAnchorTrack = r.anchorTrack
         }
         this.s.stackTC = r.shot.playheadTC
@@ -1145,6 +1165,7 @@ export default {
           shots: r.shots,
           totalPlates,
           anchorTrack: r.anchorTrack,
+          spans: r.spans || {},
         }
         this.s.message = r.shots.length + ' shot(s), ' + totalPlates + ' plate(s) in ' +
           r.shot.markIn + '–' + r.shot.markOut
@@ -1196,6 +1217,7 @@ export default {
             atTC: sh.atTC,
             atFrame: sh.atFrame,
             targetHint,
+            trackSpans: this.s.range.spans,
             parseEdl: (edlPath) => api.parseEdl(edlPath).then((x) => x.clips)
           }).catch((e) => { throw new Error('shot ' + (i + 1) + ' (' + sh.atTC + '): ' + e.message) })
 
@@ -1228,6 +1250,7 @@ export default {
           anchorTrack: this.anchorTrack,
           baseName: track === this.anchorTrack ? '' : this.s.baseName,
           targetHint,
+          trackSpans: this.s.stackSpans,
           // Grab the ANALYZED shot. Without these grabShot reads the live
           // playhead, so scrubbing after Analyze exported shot B's media
           // under shot A's name and metadata.

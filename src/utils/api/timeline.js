@@ -70,7 +70,7 @@ import { recoverEdl } from '~/utils/api/aebridge.js'
 import { createEdlSettingResolver } from '~/utils/api/edlSettings.mjs'
 import { tcToFrames, durationToFrames } from '~/utils/api/timecode.mjs'
 import { narrowToSelection, lowestTrack } from '~/utils/api/trackSelection.mjs'
-import { isolationConflicts } from '~/utils/api/trackIsolation.mjs'
+import { isolationConflicts, unscannedTracks, spansFromEdls, grabWindow } from '~/utils/api/trackIsolation.mjs'
 
 const TRACKTYPE_PICTURE = 0 // TrackType.TRACKTYPE_PICTURE (video)
 import {
@@ -375,7 +375,7 @@ export async function analyzeRange({ parseEdl }) {
   if (!shots.length) {
     throw new Error('No V' + anchor.number + ' clips inside ' + shot.markIn + '–' + shot.markOut + '.')
   }
-  return { shot, shots, anchorTrack: anchor.number }
+  return { shot, shots, anchorTrack: anchor.number, spans: scannedSpans(edls, vids, fps, dropFrame) }
 }
 
 // --- bin listing (to recover the subclip mob id) ---------------------------
@@ -655,14 +655,17 @@ async function loadTrackEdls({ mobId, sequenceName, tracks, parseEdl }) {
     logMcapiVerbose('all-track EDL unavailable — using paced per-track fallback', error.message)
   }
 
-  const needsPerTrack = !allClips || (tracks.length > 1 && !hasNumberedUpperTracks(allClips))
+  // Without V2/V3 labels every event reads as V1, so an upper track would come
+  // back falsely EMPTY — the isolation guard trusts empty scans, so this must
+  // hold even when only one (upper) track is requested.
+  const needsPerTrack = !allClips || (tracks.some((t) => t.number > 1) && !hasNumberedUpperTracks(allClips))
   if (!needsPerTrack) {
     const byTrack = {}
     for (const track of tracks) byTrack[track.number] = clipsForTrack(allClips, track)
     return byTrack
   }
 
-  if (allClips && tracks.length > 1) {
+  if (allClips) {
     logMcapiVerbose('all-track EDL did not preserve upper-track labels — using paced per-track fallback')
   }
   const byTrack = {}
@@ -672,6 +675,32 @@ async function loadTrackEdls({ mobId, sequenceName, tracks, parseEdl }) {
     byTrack[track.number] = await parseTrackEdl({ mobId, sequenceName, track, parseEdl })
   }
   return byTrack
+}
+
+// Clip spans per track for the isolation guard (see trackIsolation.mjs). Only
+// tracks that were ENABLED when scanned are kept: it is not established that
+// ExportEDL reports a disabled track's clips, and an empty-looking scan of a
+// track that is later enabled must never let it through as "no overlap".
+// An EMPTY scan is trusted: numSegments counts filler, so a track with nothing
+// on it still reports segments, and only its EDL says it is empty. That is safe
+// because loadTrackEdls never reads an upper track out of an all-track EDL that
+// lacks V2/V3 labels — it exports that track's own EDL instead.
+export function scannedSpans(edls, tracks, fps, dropFrame) {
+  const trusted = new Set((tracks || []).filter((t) => t.enabled).map((t) => String(t.number)))
+  const kept = {}
+  for (const [n, clips] of Object.entries(edls || {})) {
+    if (trusted.has(String(n)) && Array.isArray(clips)) kept[n] = clips
+  }
+  return spansFromEdls(kept, (tc) => tcToFrames(tc, fps, dropFrame))
+}
+
+// The isolation window for grabbing the plate [recIn, recOut) on `shot`'s
+// sequence — what the auto-grab watchers check before firing a grab, so they
+// agree with the guard in grabSourceHandledMob.
+export function isolationWindow(shot, recIn, recOut, handles) {
+  const fps = timecodeFps(shot || {})
+  const dropFrame = !!(shot && shot.dropFrame)
+  return grabWindow(recIn, recOut, handles, (tc) => tcToFrames(tc, fps, dropFrame))
 }
 
 // From parsed EDL clips, find the one whose record span contains the playhead.
@@ -872,10 +901,10 @@ export async function analyzeStack({ parseEdl }) {
     anchorTrack: anchor ? anchor.number : null,
     narrowedToSelection: vids.length !== withContent.length,
   })
-  return { shot, stack, anchorTrack: anchor ? anchor.number : null }
+  return { shot, stack, anchorTrack: anchor ? anchor.number : null, spans: scannedSpans(edls, vids, fps, dropFrame) }
 }
 
-async function grabSourceHandledMob({ sequenceMobId, sequenceName = '', atTC, atFrame, parseEdl, destBinPath, handles, trackNumber = 1, targetHint = null, scratchBin = 'AEBridge_Scratch', fps = 24, dropFrame = false }) {
+async function grabSourceHandledMob({ sequenceMobId, sequenceName = '', atTC, atFrame, parseEdl, destBinPath, handles, trackNumber = 1, targetHint = null, trackSpans = null, scratchBin = 'AEBridge_Scratch', fps = 24, dropFrame = false }) {
   await ensureBin(destBinPath)
   const destPath = await resolveBinPath(destBinPath)
   await ensureBin(scratchBin)
@@ -888,15 +917,33 @@ async function grabSourceHandledMob({ sequenceMobId, sequenceName = '', atTC, at
   // the enabled COMPOSITE, labelled with the bottom track — its `Tracks` column
   // reads exactly "V1" while the media is V2 over V1. The columns lie, so track
   // classification cannot be trusted. The workflow already solos one plate at
-  // a time, so enforce that state directly. This avoids another series of EDL
-  // exports during every grab and can never produce a silent flattened plate.
-  const conflicts = isolationConflicts(allTracks, track.number).map((n) => 'V' + n)
+  // a time, so enforce that state directly — but only for tracks that put
+  // picture inside this grab's span (clip + handles). Spans come from the
+  // Analyze scan when it has them; any other enabled track with clips costs
+  // one EDL load here. Without a parser it falls back to the strict rule.
+  const toFrames = (tc) => tcToFrames(tc, fps, dropFrame)
+  const grabSpan = grabWindow(target.rec_in, target.rec_out, handles, toFrames)
+  let spans = { ...(trackSpans || {}) }
+  const unknown = grabSpan ? unscannedTracks(allTracks, track.number, spans) : []
+  if (unknown.length && parseEdl) {
+    const scan = allTracks.filter((t) => t.type === TRACKTYPE_PICTURE && unknown.includes(t.number))
+    try {
+      const edls = await loadTrackEdls({ mobId: sequenceMobId, sequenceName, tracks: scan, parseEdl })
+      spans = { ...spans, ...scannedSpans(edls, scan, fps, dropFrame) }
+    } catch (e) {
+      logMcapiVerboseError('isolation scan failed — using the strict rule', e)
+    }
+  }
+  const conflicts = isolationConflicts(allTracks, track.number, { spans, window: grabSpan }).map((n) => 'V' + n)
+  logMcapiVerbose('isolation check', { grabSpan, conflicts, scanned: Object.keys(spans) })
   if (conflicts.length) {
     throw new Error(
       'Enable ONLY ' + wantTrack + ' to grab this plate — ' + conflicts.join(', ') +
-      ' also has a clip there, and Avid would export ' + wantTrack +
-      ' flattened with it. Disable ' + conflicts.join(', ') + ', then grab again ' +
-      '(each track is grabbed in its own pass).'
+      (conflicts.length === 1 ? ' is' : ' are') + ' also enabled and ' +
+      (conflicts.length === 1 ? 'has' : 'have') + ' clips over this shot ' +
+      '(handles included), so Avid would flatten ' +
+      (conflicts.length === 1 ? 'it' : 'them') + ' into ' + wantTrack + '. Disable ' +
+      conflicts.join(', ') + ', then grab again (each track is grabbed in its own pass).'
     )
   }
 
@@ -1122,7 +1169,7 @@ export async function importReturn({ filePath, destBinPath, importSettingsName =
 // e.g. V14 when only V14-16 were selected. Defaults to 1 for a bare single-
 // plate grab with no stack/range plan behind it, where there's nothing else
 // to anchor to.
-export async function grabShot({ destBinPath, handles = 0, parseEdl = null, trackNumber = 1, anchorTrack = 1, baseName = '', atTC = '', atFrame = null, targetHint = null }) {
+export async function grabShot({ destBinPath, handles = 0, parseEdl = null, trackNumber = 1, anchorTrack = 1, baseName = '', atTC = '', atFrame = null, targetHint = null, trackSpans = null }) {
   const shot = await getCurrentShot()
   // Default to the playhead; a range grab passes the target clip's position so
   // several shots can be grabbed without the editor moving anything.
@@ -1132,7 +1179,7 @@ export async function grabShot({ destBinPath, handles = 0, parseEdl = null, trac
   // source's own media, never the sequence timeline).
   const fps = timecodeFps(shot)
   const dropFrame = !!shot.dropFrame
-  const r = await grabSourceHandledMob({ sequenceMobId: shot.mobId, sequenceName: shot.name, atTC: tc, atFrame: frame, parseEdl, destBinPath, handles, trackNumber, targetHint, fps, dropFrame })
+  const r = await grabSourceHandledMob({ sequenceMobId: shot.mobId, sequenceName: shot.name, atTC: tc, atFrame: frame, parseEdl, destBinPath, handles, trackNumber, targetHint, trackSpans, fps, dropFrame })
   const sequence = r.exportMob
   const created = r.created
 
