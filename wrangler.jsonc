@@ -27,18 +27,34 @@
 {
   "name": "ae-bridge",
   "main": "./worker/index.mjs",
-  "compatibility_date": "2026-08-21",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "upload_source_maps": true,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
   "assets": {
     // `yarn generate:release` / `build:cloudflare` output. Contains
     // app/index.html (what the panel loads), _nuxt/* and the SPA fallback.
     "directory": "./dist/html",
     "binding": "ASSETS",
-    "run_worker_first": ["/download/*"]
+    "run_worker_first": ["/api/*", "/download/*"]
   },
   "r2_buckets": [
     {
       "binding": "BETA_DOWNLOADS",
       "bucket_name": "aebridge-beta-downloads"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "FEEDBACK_RATE_LIMITER",
+      "namespace_id": "24061",
+      "simple": {
+        "limit": 3,
+        "period": 60
+      }
     }
   ]
 }

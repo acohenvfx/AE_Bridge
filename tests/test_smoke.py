@@ -57,6 +57,7 @@ from service.app import app  # noqa: E402
 from service.config import settings  # noqa: E402
 import service.integrations.ae as _ae  # noqa: E402
 from service.routers import aebridge as _aebridge  # noqa: E402
+from service.routers import feedback as _feedback  # noqa: E402
 
 # Fail loudly rather than touch anything real. This runs at import time, before
 # any test can write a file.
@@ -81,6 +82,92 @@ _aebridge.probe_video = lambda *a, **k: {
 }
 
 client = TestClient(app)
+
+
+def _feedback_payload(kind="bug"):
+    return {
+        "kind": kind,
+        "title": "Export button stalls",
+        "details": "The export button remains disabled after analyzing a shot.",
+        "name": "Test Editor",
+        "email": "editor@example.com",
+        "context": {"UI build": "test"},
+    }
+
+
+def test_feedback_requires_local_session():
+    with _RawTestClient(app) as c:
+        response = c.post("/v1/feedback", json=_feedback_payload())
+        assert response.status_code == 401
+
+
+def test_feedback_is_validated_and_relayed(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        _feedback,
+        "forward_feedback",
+        lambda body: seen.append(body) or {"ok": True},
+    )
+    with TestClient(app) as c:
+        response = c.post("/v1/feedback", json=_feedback_payload("feature"))
+        assert response.status_code == 200
+        assert response.json() == {"ok": True}
+        assert seen[0]["kind"] == "feature"
+        assert seen[0]["email"] == "editor@example.com"
+
+
+def test_feedback_forwards_to_shared_support_worker(monkeypatch):
+    captured = {}
+
+    class Reply:
+        status_code = 202
+        is_error = False
+
+        @staticmethod
+        def json():
+            return {"ok": True, "reportId": captured["json"]["requestId"], "emailAccepted": True, "tracked": True}
+
+    def fake_post(url, json, timeout):
+        captured.update(url=url, json=json)
+        return Reply()
+
+    monkeypatch.setattr(_feedback.httpx, "post", fake_post)
+    result = _feedback.forward_feedback(_feedback_payload("feature"))
+    sent = captured["json"]
+    assert captured["url"] == "https://difference-engine-support.andrewcohenvfx.workers.dev/v1/bug-reports"
+    assert result == {"ok": True, "reportId": sent["requestId"], "emailSent": True}
+    assert {k: v for k, v in sent.items() if k not in {"requestId", "description"}} == {
+        "app": "ae-bridge", "source": "avid-panel", "kind": "feature",
+        "summary": "Export button stalls", "email": "editor@example.com", "appVersion": "test",
+    }
+    assert "Submitted by: Test Editor" in sent["description"]
+    assert "- UI build: test" in sent["description"]
+
+
+def test_feedback_reports_failed_delivery(monkeypatch):
+    class Reply:
+        status_code = 503
+        is_error = True
+
+        @staticmethod
+        def json():
+            return {"message": "Could not deliver your report to support."}
+
+    monkeypatch.setattr(_feedback.httpx, "post", lambda url, json, timeout: Reply())
+    try:
+        _feedback.forward_feedback(_feedback_payload())
+        raise AssertionError("failed delivery was accepted")
+    except _feedback.HTTPException as exc:
+        assert exc.status_code == 502
+        assert exc.detail == "Could not deliver your report to support."
+
+
+def test_feedback_rejects_invalid_fields(monkeypatch):
+    monkeypatch.setattr(_feedback, "forward_feedback", lambda body: {"ok": True})
+    with TestClient(app) as c:
+        bad = _feedback_payload("suggestion")
+        bad["email"] = "not-an-email"
+        assert c.post("/v1/feedback", json=bad).status_code == 422
 
 
 def _seed_template():

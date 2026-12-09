@@ -5,6 +5,7 @@ export const getVersion = () => getJSON('/v1/version')
 export const getAeStatus = () => getJSON('/v1/aebridge/ae')
 export const listTemplates = () => getJSON('/v1/aebridge/templates')
 export const listJobs = () => getJSON('/v1/aebridge/jobs')
+export const submitFeedback = (payload) => postJSON('/v1/feedback', payload)
 
 // Opens the helper's native .aep picker. The optional path remains a dev/test
 // seam but the helper never returns the raw editorial path to the panel.

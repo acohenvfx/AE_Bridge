@@ -11,6 +11,7 @@
         </div>
       </div>
       <div class="eb-tool-head-r">
+        <button class="eb-btn eb-btn--ghost eb-btn--mini" @click="openFeedback">Bug / Feature</button>
         <a class="eb-btn eb-btn--ghost eb-btn--mini" href="http://127.0.0.1:8010/license/" target="_blank" rel="noopener">Activate / License</a>
         <!-- ONE rolled-up status pill instead of three per-service ones: the
              identity bar should say "is the bridge live?", not enumerate
@@ -477,9 +478,48 @@
     <!-- Non-blocking confirm/notice. Replaces window.confirm/window.alert,
          which block the WebView JS thread and can hang the panel inside Avid's
          embedded browser (no native dialog chrome to dismiss). -->
-    <div v-if="confirmState.open || noticeState.open" class="ae-modal-scrim">
+    <div v-if="feedbackState.open || confirmState.open || noticeState.open" class="ae-modal-scrim">
       <div class="ae-modal">
-        <div v-if="confirmState.open">
+        <form v-if="feedbackState.open" @submit.prevent="submitFeedback">
+          <div class="ae-modal-title">Send feedback</div>
+          <div class="ae-modal-body eb-feedback-copy">
+            Your request is emailed to support@pragmaticfox.com and added to our bug and feature request lists. Support can reply at the email address you provide.
+          </div>
+          <div class="eb-feedback-kind" role="radiogroup" aria-label="Request type">
+            <label class="eb-chip" :class="{ 'is-on': feedbackState.kind === 'bug' }">
+              <input v-model="feedbackState.kind" type="radio" value="bug"> Bug
+            </label>
+            <label class="eb-chip" :class="{ 'is-on': feedbackState.kind === 'feature' }">
+              <input v-model="feedbackState.kind" type="radio" value="feature"> Feature request
+            </label>
+          </div>
+          <div class="eb-field">
+            <label class="eb-label" for="feedback-title">Title</label>
+            <input id="feedback-title" v-model.trim="feedbackState.title" class="eb-input" maxlength="120" required placeholder="A short summary">
+          </div>
+          <div class="eb-field">
+            <label class="eb-label" for="feedback-details">Details</label>
+            <textarea id="feedback-details" v-model.trim="feedbackState.details" class="eb-input eb-textarea" maxlength="5000" required placeholder="What happened, or what would you like AE Bridge to do?"></textarea>
+          </div>
+          <div class="eb-grid cols-2">
+            <div class="eb-field">
+              <label class="eb-label" for="feedback-name">Your name</label>
+              <input id="feedback-name" v-model.trim="feedbackState.name" class="eb-input" maxlength="100" required autocomplete="name">
+            </div>
+            <div class="eb-field">
+              <label class="eb-label" for="feedback-email">Your email</label>
+              <input id="feedback-email" v-model.trim="feedbackState.email" class="eb-input" maxlength="254" required type="email" autocomplete="email">
+            </div>
+          </div>
+          <div v-if="feedbackState.error" class="eb-callout c-bad">{{ feedbackState.error }}</div>
+          <div class="eb-actions ae-modal-actions">
+            <button class="eb-btn eb-btn--ghost" type="button" :disabled="feedbackState.sending" @click="closeFeedback">Cancel</button>
+            <button class="eb-btn eb-btn--primary" type="submit" :disabled="!feedbackReady || feedbackState.sending">
+              {{ feedbackState.sending ? 'Sending…' : 'Send request' }}
+            </button>
+          </div>
+        </form>
+        <div v-else-if="confirmState.open">
           <div class="ae-modal-body">{{ confirmState.message }}</div>
           <div class="eb-actions ae-modal-actions">
             <button class="eb-btn eb-btn--ghost" @click="resolveConfirm(false)">Cancel</button>
@@ -508,7 +548,7 @@ import { hostCapabilities } from '~/utils/api/hostCapabilities.mjs'
 
 // Bump this on every UI change so you can tell at a glance which build is loaded
 // (shown as a pill in the header + printed to the log on load).
-const UI_BUILD = '2026-08-18.2 · auto-grab starts off'
+const UI_BUILD = '2026-12-01.2 · Boards feedback'
 
 // Shot polling. Every tick is 3 MCAPI calls into Media Composer, so we run
 // fast only while something is actually happening.
@@ -530,9 +570,13 @@ function sig(list) {
 export default {
   name: 'AEBridgePanel',
   data() {
-    return { s: state, uiBuild: UI_BUILD, picking: false, reading: false, importingId: null, logEntries: [], copied: false, autoGrabStatus: '', autoGrabRangeStatus: '', selectingScratch: false, loadingRenders: false, importingRender: null, rendersError: '', grabbingAll: false, openShots: {}, _timer: null, _shotTimer: null, _logTimer: null, _onVis: null, confirmState: { open: false, message: '', _resolve: null }, noticeState: { open: false, title: '', body: '' } }
+    return { s: state, uiBuild: UI_BUILD, picking: false, reading: false, importingId: null, logEntries: [], copied: false, autoGrabStatus: '', autoGrabRangeStatus: '', selectingScratch: false, loadingRenders: false, importingRender: null, rendersError: '', grabbingAll: false, openShots: {}, _timer: null, _shotTimer: null, _logTimer: null, _onVis: null, confirmState: { open: false, message: '', _resolve: null }, noticeState: { open: false, title: '', body: '' }, feedbackState: { open: false, kind: 'bug', title: '', details: '', name: '', email: '', sending: false, error: '' } }
   },
   computed: {
+    feedbackReady() {
+      const f = this.feedbackState
+      return f.title.trim().length >= 3 && f.details.trim().length >= 10 && f.name.trim() && /[^\s@]+@[^\s@]+\.[^\s@]+/.test(f.email)
+    },
     logText() {
       return this.logEntries.map((e) => `${e.t} ${e.label}${e.detail ? ' ' + e.detail : ''}${e.n > 1 ? ' ×' + e.n : ''}`).join('\n')
     },
@@ -731,6 +775,54 @@ export default {
     's.autoSelectScratch'(v) { this.savePref('autoSelectScratch', v ? '1' : '0') }
   },
   methods: {
+    openFeedback() {
+      let name = ''
+      let email = ''
+      try {
+        name = window.localStorage.getItem('aebridge.feedbackName') || ''
+        email = window.localStorage.getItem('aebridge.feedbackEmail') || ''
+      } catch (e) {}
+      this.feedbackState = { open: true, kind: 'bug', title: '', details: '', name, email, sending: false, error: '' }
+    },
+    closeFeedback() {
+      if (!this.feedbackState.sending) this.feedbackState.open = false
+    },
+    async submitFeedback() {
+      if (!this.feedbackReady || this.feedbackState.sending) return
+      if (!(this.s.helperFeatures || []).includes('aebridge.feedback')) {
+        this.feedbackState.error = 'Update or restart the AE Bridge helper to enable feedback requests.'
+        return
+      }
+      this.feedbackState.sending = true
+      this.feedbackState.error = ''
+      try {
+        const result = await api.submitFeedback({
+          kind: this.feedbackState.kind,
+          title: this.feedbackState.title,
+          details: this.feedbackState.details,
+          name: this.feedbackState.name,
+          email: this.feedbackState.email,
+          context: {
+            'UI build': this.uiBuild,
+            'Helper version': this.s.helper.version || 'unknown',
+            'Media Composer': this.s.avidHost.appVersion || 'not detected',
+            'After Effects': this.s.ae.version || 'not detected'
+          }
+        })
+        try {
+          window.localStorage.setItem('aebridge.feedbackName', this.feedbackState.name)
+          window.localStorage.setItem('aebridge.feedbackEmail', this.feedbackState.email)
+        } catch (e) {}
+        this.feedbackState.open = false
+        this.showNotice('Request sent', result.emailSent
+          ? 'Your request was emailed to support@pragmaticfox.com and added to our list.'
+          : 'Your request was added to our list. The email notification was not sent.')
+      } catch (e) {
+        this.feedbackState.error = e.message || 'Could not send the request. Please try again.'
+      } finally {
+        this.feedbackState.sending = false
+      }
+    },
     // Non-blocking replacements for window.confirm/window.alert. A native
     // dialog blocks the WebView's JS thread, and Avid's embedded browser often
     // has no chrome to dismiss it — so the panel appears frozen.
@@ -1663,6 +1755,13 @@ export default {
 .ae-modal-title { font-family: var(--font-display); color: var(--ink); font-size: 15px; margin-bottom: 8px; }
 .ae-modal-body { color: var(--ink-2); white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
 .ae-modal-actions { margin-top: 16px; justify-content: flex-end; }
+.eb-feedback-copy { margin-bottom: 14px; }
+.eb-feedback-kind { display: flex; gap: 8px; margin-bottom: 14px; }
+.eb-feedback-kind input { margin-right: 6px; }
+.eb-feedback-kind + .eb-field,
+.eb-feedback-kind ~ .eb-field,
+.eb-feedback-kind ~ .eb-grid { margin-top: 12px; }
+.eb-textarea { min-height: 120px; resize: vertical; line-height: 1.45; }
 .jobs { display: flex; flex-direction: column; gap: 8px; }
 .job {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;

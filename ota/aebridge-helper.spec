@@ -37,6 +37,7 @@ hiddenimports = [
     'service.integrations.ae',
     'service.routers',
     'service.routers.aebridge',
+    'service.routers.feedback',
     'service.routers.ui',
     'service.routers.ui_proxy',
     'service.routers.version',

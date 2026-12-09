@@ -18,7 +18,7 @@ from .config import DEV_ORIGINS, HELPER_VERSION, settings
 # http://localhost:8010/app and allows 127.0.0.1:8010; dev Nuxt calls either.
 ALLOWED_HOSTS = ("localhost", "127.0.0.1")
 from .integrations import ae
-from .routers import aebridge, licensing, ui, ui_proxy, version
+from .routers import aebridge, feedback, licensing, ui, ui_proxy, version
 from .routers.ui import DIST_HTML
 from .watcher import watcher
 
@@ -60,6 +60,7 @@ app.include_router(version.router)
 app.include_router(licensing.router)
 app.include_router(licensing.page_router)
 app.include_router(aebridge.router)
+app.include_router(feedback.router)
 # Local UI and hosted-UI proxy are mutually exclusive: the proxy is a catch-all
 # and would otherwise shadow (or be shadowed by) the local /app route. With
 # AEBRIDGE_UI_ORIGIN unset this is exactly the old behaviour.

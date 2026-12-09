@@ -1,6 +1,6 @@
 {
   "name": "aebridge-panel",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "description": "AEBridge \u2014 Avid Media Composer <-> After Effects round-trip panel",
   "scripts": {

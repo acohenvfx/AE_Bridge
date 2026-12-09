@@ -23,6 +23,7 @@ FEATURE_IDS = [
     "aebridge",
     "aebridge.renders",  # GET /renders, POST /renders/imported, POST /reset
     "aebridge.return_validation",  # ffprobe validation before matched imports
+    "aebridge.feedback",  # POST /v1/feedback -> shared support Worker (email + Boards)
 ]
 MIN_PANEL_VERSION = "0.0.1"
 

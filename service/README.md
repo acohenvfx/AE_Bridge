@@ -52,6 +52,23 @@ bad picker selection.
 | `AEBRIDGE_WATCH_ROOT` | `~/Desktop/AEBridge/render` |
 | `AEBRIDGE_EDL_ROOT` | `~/Desktop/AEBridge/edl` |
 | `AEBRIDGE_TEMPLATE_ROOT` / `AEP_WORK_ROOT` | under `AEBRIDGE_HOME` |
+| `AEBRIDGE_FEEDBACK_URL` | shared support Worker, `https://difference-engine-support.andrewcohenvfx.workers.dev/v1/bug-reports` (only that host, or localhost for development) |
+
+## Bug and feature requests
+
+`POST /v1/feedback` validates requests from the panel and relays them to the
+shared Pragmatic Fox support Worker (source: `DifferenceEngine/support-worker/`)
+as `app: "ae-bridge"`, `source: "avid-panel"`. The reporter's name and the
+panel's context lines are added to the description. That Worker emails
+`support@pragmaticfox.com` (Reply-To is the reporter) and adds the report to the
+Boards inbox, where it becomes a card in **Bug Requests** or **Feature
+Requests** on the **AE Bridge** board. The helper reports success only when
+both are confirmed.
+
+Helpers released before this change post to this repo's Worker
+(`worker/index.mjs`, `/api/feedback`), which still sends to Boards directly but
+has no email configured. That route can be removed once those helpers are
+replaced.
 
 ## Real on macOS now
 
