@@ -80,22 +80,30 @@ jobs:
       - name: Install test dependencies
         run: python -m pip install -r requirements-lock.txt pytest
 
+      # test_ui_and_avpi.py (run by the gates below) checks the served Nuxt
+      # build and the packaged .avpi, so build both BEFORE the gates, in
+      # release mode, exactly as tests.yml does. The helper bundle embeds this
+      # same generated UI.
+      - name: Build panel UI and .avpi
+        env:
+          AEB_RELEASE: '1'
+        run: |
+          yarn generate:release
+          yarn build:panel
+
       - name: Run release gates
         run: |
           yarn audit:production
           yarn lint
           PYTHONPATH=. python -m pytest -q
-          node tests/test_timecode.mjs
-          node tests/test_edl_plan.mjs
-          node tests/test_plate_offsets.mjs
-          node tests/test_track_selection.mjs
-          node tests/test_host_capabilities.mjs
-          node tests/test_beta_download.mjs
+          # Every JS test, same as tests.yml, so a new test file can't be
+          # skipped by the release.
+          for t in tests/*.mjs; do
+            echo "== $t"
+            node "$t"
+          done
           python tests/test_installer_lifecycle.py
           python -m pytest -q tests/test_ota_release.py
-
-      - name: Build panel UI
-        run: yarn generate:release
 
       - name: Inspect release bundle
         run: yarn check:release-bundle
